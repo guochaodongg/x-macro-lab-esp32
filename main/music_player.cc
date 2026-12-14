@@ -7,6 +7,7 @@
 #include <esp_log.h>
 
 #include <dirent.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -57,6 +58,32 @@ void SkipId3v2(FILE* file) {
         return;
     }
     fseek(file, 0, SEEK_SET);
+}
+
+bool EnsureDirectory(const std::string& path) {
+    if (path.empty() || path[0] != '/') {
+        return false;
+    }
+    // Check with stat() before mkdir(): FATFS maps the mount point itself to
+    // an empty path, so mkdir("/sdcard") fails with EINVAL instead of EEXIST.
+    for (size_t i = 1; i < path.size(); ++i) {
+        if (path[i] != '/') {
+            continue;
+        }
+        const std::string parent = path.substr(0, i);
+        struct stat st;
+        if (stat(parent.c_str(), &st) == 0) {
+            continue;
+        }
+        if (mkdir(parent.c_str(), 0777) != 0) {
+            return false;
+        }
+    }
+    struct stat st;
+    if (stat(path.c_str(), &st) == 0) {
+        return S_ISDIR(st.st_mode);
+    }
+    return mkdir(path.c_str(), 0777) == 0;
 }
 
 void RegisterDecoders() {
@@ -247,15 +274,27 @@ void MusicPlayer::ScanPlaylist(bool auto_play) {
     std::vector<std::string> paths;
     bool available = EnsureSdCardMounted();
     if (available) {
-        DIR* dp = opendir(CONFIG_XIAOZHI_MUSIC_DIR);
+        const std::string dir = CONFIG_XIAOZHI_MUSIC_DIR;
+        struct stat st;
+        if (stat(dir.c_str(), &st) != 0 && errno == ENOENT) {
+            if (!EnsureDirectory(dir)) {
+                ESP_LOGW(TAG, "Cannot create %s: %s", dir.c_str(), strerror(errno));
+            }
+        }
+        DIR* dp = opendir(dir.c_str());
         if (dp == nullptr) {
-            available = false;
-            ESP_LOGE(TAG, "Cannot open %s: %s", CONFIG_XIAOZHI_MUSIC_DIR, strerror(errno));
+            if (errno == ENOENT) {
+                // The card is mounted but has no music directory yet.
+                ESP_LOGI(TAG, "Directory %s does not exist", dir.c_str());
+            } else {
+                available = false;
+                ESP_LOGE(TAG, "Cannot open %s: %s", dir.c_str(), strerror(errno));
+            }
         } else {
             while (auto* entry = readdir(dp)) {
                 std::string name = entry->d_name;
                 if (HasMp3Suffix(name)) {
-                    paths.push_back(std::string(CONFIG_XIAOZHI_MUSIC_DIR) + "/" + name);
+                    paths.push_back(dir + "/" + name);
                 }
             }
             closedir(dp);

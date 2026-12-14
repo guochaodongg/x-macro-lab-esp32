@@ -109,6 +109,13 @@ bool EnsureSdCardMounted() {
     return true;
 #else
     // The board is responsible for mounting the card during its own init.
+    // Verify the mount point exists so callers do not mistake a missing card
+    // for an empty or broken media directory.
+    struct stat st;
+    if (stat("/sdcard", &st) != 0 || !S_ISDIR(st.st_mode)) {
+        ESP_LOGW(TAG, "SD card is not mounted at /sdcard");
+        return false;
+    }
     return true;
 #endif
 }
